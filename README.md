@@ -50,6 +50,7 @@ The active head is stored in the toolhead file as `active_head` in a
 | `heater`       | `extruder`    | Heater that receives the PID values                  |
 | `extruder`     | `extruder`    | Extruder for pressure advance and rotation distance  |
 | `pin_prefix`   | `TOOLHEAD_`   | `[output_pin <prefix><NAME>]` shows the active head  |
+| `servo`        | `probe_servo` | `[servo <name>]` that `HC_PROBE_DEPLOY` and `HC_PROBE_STOW` move |
 
 ### `[hc_head <name>]`
 
@@ -77,7 +78,7 @@ probe_stow_angle: 40
 | `pid_kp`, `pid_ki`, `pid_kd`          | Heater PID at runtime (same units as `PID_CALIBRATE`), only if all three are set and `pid_kp` > 0 |
 | `pressure_advance`, `pa_smooth_time`  | `SET_PRESSURE_ADVANCE`                          |
 | `rotation_distance`                   | `SET_EXTRUDER_ROTATION_DISTANCE`                |
-| `probe_deploy_angle`, `probe_stow_angle` | Stored for macros only                       |
+| `probe_deploy_angle`, `probe_stow_angle` | `HC_PROBE_DEPLOY` and `HC_PROBE_STOW` (`SET_HEAD` does not apply them) |
 
 `logo` shows ASCII art above the values in `SET_HEAD` and `HEAD_INFO`. It is not
 saved by `SAVE_HEAD`. Use `crab`, `cat`, or `custom`. With `custom`, set
@@ -104,6 +105,14 @@ UI. The macros forward to the Python commands `HC_<NAME>`.
 | `SAVE_HEAD [HEAD=<name>] [KEY=value ...]` | Store values in the head's section                |
 | `HEAD_INFO [HEAD=<name>]`       | Show the stored values of a head                            |
 | `SET_PROBE_OFFSET [X=] [Y=] [Z=]` | Set probe offsets at runtime (run `G28 Z` after changing Z) |
+| `SET_PROPERTY PROPERTY=<name> VALUE=<n>` | Store one value of the active head in its section (applied by `SET_HEAD`) |
+| `GET_PROPERTY PROPERTY=<name>`  | Show one value of the active head                           |
+| `HC_PROBE_DEPLOY`               | Move `[servo <servo>]` to the active head's `probe_deploy_angle` |
+| `HC_PROBE_STOW`                 | Move `[servo <servo>]` to the active head's `probe_stow_angle` |
+
+`SET_PROPERTY` accepts every option of the `[hc_head]` section listed above.
+It writes only that option, and only to the active head's section.
+`PROPERTY` is case-insensitive. `VALUE` must be a number.
 
 `SAVE_HEAD` without a `HEAD=` stores values for the active head: the live probe
 offsets and the pending `z_offset` and PID values from `SAVE_CONFIG`. Explicit
@@ -125,7 +134,9 @@ loaded on the next restart because the file is included by `hc/hermitcrab.cfg`.
 ## Status
 
 The `hermitcrab` status object exposes `active`, `heads`, and `values` for the
-active head, for example `printer.hermitcrab.active` in macros.
+active head. Macros read a value directly, for example
+`{printer.hermitcrab.values.probe_stow_angle}`. Klipper macros cannot capture the
+output of `GET_PROPERTY`, so use the status object inside macros.
 
 ## Uninstall
 

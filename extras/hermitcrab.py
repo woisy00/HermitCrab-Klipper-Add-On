@@ -13,8 +13,14 @@
 #   ADD_HEAD NAME=<name>          add an empty, commented [hc_head <name>]
 #   HEAD_INFO [HEAD=<name>]       print stored values
 #   SET_PROBE_OFFSET [X= Y= Z=]   set probe offsets at runtime
+#   SET_PROPERTY PROPERTY=<name> VALUE=<number>
+#                                 store one value for the active head
+#   GET_PROPERTY PROPERTY=<name>  show one value of the active head
+#   PROBE_DEPLOY / PROBE_STOW     move the [servo] named by servo: to the
+#                                 active head's probe_deploy_angle/_stow_angle
 #
 # Status (usable in macros): printer.hermitcrab.active, .heads, .values
+# Macros read a value with {printer.hermitcrab.values.<name>}.
 import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
@@ -32,6 +38,8 @@ from extras.hc_head import (
 OPTION_LINE = re.compile(r"^([A-Za-z0-9_]+)\s*[:=]")
 # Klipper stores pid_Kp/pid_Ki/pid_Kd multiplied by this factor in the controller
 PID_PARAM_BASE = 255.0
+# Dwell after a servo move so the probe can reach its position
+SERVO_MOVE_MS = 500
 
 
 def _read_lines(path: str) -> List[str]:
@@ -131,6 +139,7 @@ class HermitCrab:
         self.heater: str = config.get("heater", "extruder")
         self.extruder: str = config.get("extruder", "extruder")
         self.pin_prefix: str = config.get("pin_prefix", "TOOLHEAD_")
+        self.servo: str = config.get("servo", "probe_servo")
         self.heads: Dict[str, HCHead] = {}
         self.active_mem: Optional[str] = None
         for name, handler, desc in (
@@ -142,6 +151,26 @@ class HermitCrab:
                 "HC_SET_PROBE_OFFSET",
                 self.cmd_SET_PROBE_OFFSET,
                 "Set probe X/Y/Z offset at runtime (re-home Z after changing Z)",
+            ),
+            (
+                "HC_SET_PROPERTY",
+                self.cmd_SET_PROPERTY,
+                "Store a value of the active toolhead (PROPERTY=<name> VALUE=<n>)",
+            ),
+            (
+                "HC_GET_PROPERTY",
+                self.cmd_GET_PROPERTY,
+                "Show a value of the active toolhead (PROPERTY=<name>)",
+            ),
+            (
+                "HC_PROBE_DEPLOY",
+                self.cmd_PROBE_DEPLOY,
+                "Deploy the probe servo to the active toolhead's angle",
+            ),
+            (
+                "HC_PROBE_STOW",
+                self.cmd_PROBE_STOW,
+                "Stow the probe servo to the active toolhead's angle",
             ),
         ):
             self.gcode.register_command(name, handler, desc=desc)
@@ -308,11 +337,22 @@ class HermitCrab:
             po = self.printer.lookup_object("probe").probe_offsets
             new.update(x_offset=po.x_offset, y_offset=po.y_offset, z_offset=po.z_offset)
             cfg = self.printer.lookup_object("configfile")
-            pending = getattr(cfg, "status_save_pending", {})
-            if "z_offset" in pending.get("probe", {}):
-                new["z_offset"] = float(pending["probe"]["z_offset"])
+            status = cfg.get_status(self.reactor.monotonic())
+            pending = status.get("save_config_pending_items") or {}
+            # gcmd.respond_info(
+            #     "DEBUG save_config_pending_items: %d section(s)" % len(pending)
+            # )
+            # for section, options in pending.items():
+            #     if options is None:
+            #         gcmd.respond_info("DEBUG   [%s] removed" % section)
+            #         continue
+            #     for option, value in options.items():
+            #         gcmd.respond_info("DEBUG   [%s] %s = %s" % (section, option, value))
+            probe_pending = pending.get("probe") or {}
+            if "z_offset" in probe_pending:
+                new["z_offset"] = float(probe_pending["z_offset"])
             pid_pending = {
-                k.lower(): v for k, v in pending.get(self.heater, {}).items()
+                k.lower(): v for k, v in (pending.get(self.heater) or {}).items()
             }
             for k in PID_KEYS:
                 if k in pid_pending:
@@ -396,6 +436,62 @@ class HermitCrab:
         gcmd.respond_raw(
             "--- Stored values for '%s' ---\n%s" % (head.name, head.format())
         )
+
+    # ---- SET_PROPERTY / GET_PROPERTY (active head only) ----
+    def _active_head(self, gcmd: Any) -> HCHead:
+        name = self._active()
+        if name not in self.heads:
+            raise gcmd.error("No toolhead defined; add one with ADD_HEAD")
+        return self.heads[name]
+
+    def _property_arg(self, gcmd: Any) -> str:
+        name = str(gcmd.get("PROPERTY")).strip().lower()
+        if name not in ALL_KEYS:
+            raise gcmd.error(
+                "Unknown property '%s' (known: %s)" % (name, ", ".join(ALL_KEYS))
+            )
+        return name
+
+    def cmd_SET_PROPERTY(self, gcmd: Any) -> None:
+        name = self._property_arg(gcmd)
+        value = gcmd.get_float("VALUE", None)
+        if value is None:
+            raise gcmd.error("VALUE is required")
+        head = self._active_head(gcmd)
+        stored = float(fmt(value))
+        try:
+            set_section_options(
+                self.path, "hc_head %s" % head.name, {name: fmt(stored)}
+            )
+        except (IOError, OSError) as e:
+            raise gcmd.error("Cannot write %s: %s" % (self.path, e))
+        head.set(name, stored)
+        gcmd.respond_raw(head.format({name: stored}))
+
+    def cmd_GET_PROPERTY(self, gcmd: Any) -> None:
+        name = self._property_arg(gcmd)
+        head = self._active_head(gcmd)
+        value = head.get(name)
+        if value is None:
+            gcmd.respond_raw("Head %s: %s is not set" % (head.name.upper(), name))
+        else:
+            gcmd.respond_raw(head.format({name: value}))
+
+    # ---- PROBE_DEPLOY / PROBE_STOW ----
+    def _move_probe(self, gcmd: Any, key: str) -> None:
+        head = self._active_head(gcmd)
+        angle = head.get(key)
+        if angle is None:
+            raise gcmd.error("Head %s has no %s" % (head.name.upper(), key))
+        self._run("SET_SERVO SERVO=%s ANGLE=%s" % (self.servo, fmt(angle)))
+        self._run("G4 P%d" % SERVO_MOVE_MS)
+        gcmd.respond_raw("Probe servo %s moved to %s deg" % (self.servo, fmt(angle)))
+
+    def cmd_PROBE_DEPLOY(self, gcmd: Any) -> None:
+        self._move_probe(gcmd, "probe_deploy_angle")
+
+    def cmd_PROBE_STOW(self, gcmd: Any) -> None:
+        self._move_probe(gcmd, "probe_stow_angle")
 
 
 def load_config(config: Any) -> HermitCrab:

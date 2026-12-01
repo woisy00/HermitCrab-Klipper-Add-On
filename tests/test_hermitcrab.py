@@ -12,9 +12,13 @@ from extras.hermitcrab import HermitCrab, set_section_options
 class FakeGCode:
     def __init__(self) -> None:
         self.commands: Dict[str, Any] = {}
+        self.scripts: List[str] = []
 
     def register_command(self, command: str, callback: Any, desc: Any = None) -> None:
         self.commands[command] = callback
+
+    def run_script_from_command(self, script: str) -> None:
+        self.scripts.append(script)
 
 
 class FakeCommand:
@@ -38,20 +42,44 @@ class FakeCommand:
     def respond_raw(self, message: str) -> None:
         self.messages.append(message)
 
+    def respond_info(self, message: str) -> None:
+        self.messages.append(message)
+
 
 class FakePrinter:
     def __init__(self, config_file: Path) -> None:
         self.gcode = FakeGCode()
         self.config_file = config_file
+        self.objects: Dict[str, Any] = {"gcode": self.gcode}
 
     def get_start_args(self) -> Dict[str, Any]:
         return {"config_file": str(self.config_file)}
 
     def lookup_object(self, name: str, default: Any = None) -> Any:
-        return self.gcode if name == "gcode" else default
+        return self.objects.get(name, default)
 
     def get_reactor(self) -> Any:
-        return None
+        return SimpleNamespace(monotonic=lambda: 0.0)
+
+    def load_object(self, config: Any, name: str) -> "HermitCrab":
+        return self.manager
+
+
+class FakeConfigFile:
+    """Mimics Klipper's PrinterConfig.get_status(), which exposes pending saves."""
+
+    def __init__(self, pending: Dict[str, Any]) -> None:
+        self.pending = pending
+
+    def get_status(self, eventtime: float) -> Dict[str, Any]:
+        return {"save_config_pending_items": self.pending}
+
+
+class FakeProbeOffsets:
+    def __init__(self, z_offset: float) -> None:
+        self.x_offset = 0.0
+        self.y_offset = 0.0
+        self.z_offset = z_offset
 
     def load_object(self, config: Any, name: str) -> "HermitCrab":
         return self.manager
@@ -226,3 +254,92 @@ def test_format_shows_logo_only_in_full_output(tmp_path: Path) -> None:
     assert full.startswith("    ,-.       ,-.\n")
     assert full.endswith("  [hc_head emil] x_offset: -35")
     assert head.format({"x_offset": -35.0}) == "  [hc_head emil] x_offset: -35"
+
+
+def test_set_and_get_property_use_active_head_and_persist(tmp_path: Path) -> None:
+    manager = make_manager(tmp_path, "[hermitcrab]\nfile: toolheads.cfg\n")
+    path = tmp_path / "toolheads.cfg"
+    path.write_text("[hc_head emil]\nz_offset: 0.1\n\n[hc_head willi]\n")
+    load_config_prefix(FakeConfig(manager.printer, "hc_head emil", {}))
+    load_config_prefix(FakeConfig(manager.printer, "hc_head willi", {}))
+    manager.active_mem = "emil"
+    set_property = manager.gcode.commands["HC_SET_PROPERTY"]
+    get_property = manager.gcode.commands["HC_GET_PROPERTY"]
+
+    set_property(FakeCommand({"PROPERTY": "Probe_Deploy_Angle", "VALUE": "110"}))
+
+    assert manager.heads["emil"].get("probe_deploy_angle") == 110.0
+    assert path.read_text() == (
+        "[hc_head emil]\nz_offset: 0.1\nprobe_deploy_angle: 110\n\n[hc_head willi]\n"
+    )
+    command = FakeCommand({"PROPERTY": "probe_deploy_angle"})
+    get_property(command)
+    assert command.messages == ["  [hc_head emil] probe_deploy_angle: 110"]
+
+
+def test_set_property_rejects_unknown_property(tmp_path: Path) -> None:
+    manager = make_manager(tmp_path, "[hermitcrab]\nfile: toolheads.cfg\n")
+    load_config_prefix(FakeConfig(manager.printer, "hc_head emil", {}))
+    path = tmp_path / "toolheads.cfg"
+    before = path.read_text()
+    with pytest.raises(RuntimeError, match="Unknown property 'logo'"):
+        manager.gcode.commands["HC_SET_PROPERTY"](
+            FakeCommand({"PROPERTY": "logo", "VALUE": "1"})
+        )
+    assert path.read_text() == before
+
+
+def test_probe_deploy_and_stow_move_servo_to_active_head_angles(
+    tmp_path: Path,
+) -> None:
+    manager = make_manager(tmp_path, "[hermitcrab]\nservo: probe_servo\n")
+    load_config_prefix(
+        FakeConfig(
+            manager.printer,
+            "hc_head emil",
+            {"probe_deploy_angle": "110", "probe_stow_angle": "40"},
+        )
+    )
+    manager.active_mem = "emil"
+
+    manager.gcode.commands["HC_PROBE_DEPLOY"](FakeCommand({}))
+    manager.gcode.commands["HC_PROBE_STOW"](FakeCommand({}))
+
+    assert manager.gcode.scripts == [
+        "SET_SERVO SERVO=probe_servo ANGLE=110",
+        "G4 P500",
+        "SET_SERVO SERVO=probe_servo ANGLE=40",
+        "G4 P500",
+    ]
+
+
+def test_probe_deploy_requires_angle_for_active_head(tmp_path: Path) -> None:
+    manager = make_manager(tmp_path, "[hermitcrab]\n")
+    load_config_prefix(FakeConfig(manager.printer, "hc_head emil", {}))
+    manager.active_mem = "emil"
+    with pytest.raises(RuntimeError, match="has no probe_deploy_angle"):
+        manager.gcode.commands["HC_PROBE_DEPLOY"](FakeCommand({}))
+    assert manager.gcode.scripts == []
+
+
+def test_save_head_stores_pending_probe_z_offset(tmp_path: Path) -> None:
+    manager = make_manager(tmp_path, "[hermitcrab]\nfile: toolheads.cfg\n")
+    head = HCHead("emil")
+    head.set("z_offset", 0.005)
+    manager.add_head(head)
+    manager.active_mem = "emil"
+    printer = manager.printer
+    printer.objects["probe"] = SimpleNamespace(
+        probe_offsets=FakeProbeOffsets(z_offset=0.005)
+    )
+    printer.objects["configfile"] = FakeConfigFile(
+        {"probe": {"z_offset": "0.407"}, "extruder": None}
+    )
+
+    cmd = FakeCommand({"HEAD": "emil"})
+    manager.cmd_SAVE_HEAD(cmd)
+
+    assert head.get("z_offset") == pytest.approx(0.407)
+    assert "z_offset: 0.407" in (tmp_path / "toolheads.cfg").read_text()
+    assert "DEBUG   [probe] z_offset = 0.407" in cmd.messages
+    assert "DEBUG   [extruder] removed" in cmd.messages

@@ -32,7 +32,7 @@ HEAD_TEMPLATE = (
     "# pressure_advance: <float>",
     "# pa_smooth_time: <s>, default 0.040, used with pressure_advance",
     "# rotation_distance: <float>",
-    "# Stored for macros only; SET_HEAD does not apply these.",
+    "# Used by HC_PROBE_DEPLOY and HC_PROBE_STOW; SET_HEAD does not apply these.",
     "# probe_deploy_angle: <deg>",
     "# probe_stow_angle: <deg>",
     "# Logo shown by SET_HEAD and HEAD_INFO: crab, cat or custom.",
