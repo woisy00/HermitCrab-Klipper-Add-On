@@ -237,6 +237,13 @@ def test_head_logo_predefined_custom_and_errors(tmp_path: Path) -> None:
     load_config_prefix(FakeConfig(printer, "hc_head mine", custom))
     assert manager.heads["mine"].logo == (" /", "\\", "  o")
 
+    multiline = {
+        "logo": "custom",
+        "logo_custom": "\n/\\_/\\\n( o.o )\n> ^ <",
+    }
+    load_config_prefix(FakeConfig(printer, "hc_head multiline", multiline))
+    assert manager.heads["multiline"].logo == ("/\\_/\\", "( o.o )", "> ^ <")
+
     with pytest.raises(RuntimeError, match="needs logo_custom"):
         load_config_prefix(FakeConfig(printer, "hc_head bad", {"logo": "custom"}))
     with pytest.raises(RuntimeError, match="Unknown logo"):

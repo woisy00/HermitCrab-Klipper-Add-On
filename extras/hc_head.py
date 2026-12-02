@@ -2,6 +2,7 @@
 # with the [hermitcrab] manager (see hermitcrab.py).
 from typing import Any, Dict, Optional, Tuple
 import re
+import textwrap
 
 PROBE_KEYS = ("x_offset", "y_offset", "z_offset")
 PID_KEYS = ("pid_kp", "pid_ki", "pid_kd")
@@ -14,10 +15,33 @@ EXTRA_KEYS = (
 )
 ALL_KEYS = PROBE_KEYS + PID_KEYS + EXTRA_KEYS
 HEAD_NAME = re.compile(r"^[a-z0-9][a-z0-9_]*$")
+
+
+def _logo_lines(art: str, margin: int = 0) -> Tuple[str, ...]:
+    lines = textwrap.dedent(art).strip("\n").splitlines()
+    return tuple(" " * margin + line for line in lines)
+
+
 LOGOS: Dict[str, Tuple[str, ...]] = {
-    "crab": ("  ,-.       ,-.", "(   )-----(   )", " `-' (o o) `-'", "   /\\/\\_/\\/\\"),
-    "cat": (" /\\_/\\", "( o.o )", " > ^ <"),
-    "bunny": (" (\_._/)", " ( o.o )", " > ^ <"),
+    "crab": _logo_lines(r"""
+         ,-.       ,-.
+        (   )-----(   )
+         `-' (o o) `-'
+           /\/\_/\/\
+"""
+    ),
+    "cat": _logo_lines(r"""
+         /\_/\
+        ( o.o )
+         > ^ <
+"""
+    ),
+    "bunny": _logo_lines(r"""
+         (\_._/)
+         ( o.o )
+          > ^ <
+"""
+    ),
 }
 HEAD_TEMPLATE = (
     "# Probe offsets are applied to [probe] when this head is selected.",
@@ -58,7 +82,13 @@ def load_logo(config: Any) -> Tuple[str, ...]:
     custom = config.get("logo_custom", None)
     if not custom:
         raise config.error("logo: custom needs logo_custom")
-    return tuple(line.rstrip() for line in custom.split("|"))
+    if "\n" in custom:
+        lines = custom.splitlines()
+        if lines and not lines[0].strip():
+            lines = lines[1:]
+    else:
+        lines = custom.split("|")
+    return tuple(line.rstrip() for line in lines)
 
 
 class HCHead:

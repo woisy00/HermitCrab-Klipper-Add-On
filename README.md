@@ -81,10 +81,20 @@ probe_stow_angle: 40
 | `probe_deploy_angle`, `probe_stow_angle` | `HC_PROBE_DEPLOY` and `HC_PROBE_STOW` (`SET_HEAD` does not apply them) |
 
 `logo` shows ASCII art above the values in `SET_HEAD` and `HEAD_INFO`. It is not
-saved by `SAVE_HEAD`. Use `crab`, `cat`, or `custom`. With `custom`, set
-`logo_custom` to the art on one line, with `|` between lines, for example
-`logo_custom: /\_/\|( o.o )|> ^ <`. Leading spaces on the first line are dropped, and
-a ` #` or ` ;` starts a comment, so avoid those in the art.
+saved by `SAVE_HEAD`. Use `crab`, `cat`, or `custom`. With `custom`, write the
+art as indented lines under `logo_custom`; backslashes are literal:
+
+```ini
+logo: custom
+logo_custom:
+    /\_/\
+    ( o.o )
+    > ^ <
+```
+
+The previous one-line format with `|` between lines is still supported. Leading
+spaces on the first line are dropped, and a ` #` or ` ;` starts a comment, so
+avoid those in the art.
 
 `ADD_HEAD` writes each new section with every option listed as a commented
 placeholder, so the full list of settings is visible in the file. It also appends
